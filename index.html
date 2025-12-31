@@ -1,0 +1,833 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>2026 宇宙级浪漫</title>
+    <style>
+        /* --- 全局样式 --- */
+        body { margin: 0; overflow: hidden; background-color: #000; }
+        
+        /* --- 3D 背景层 (Layer 0) --- */
+        #canvas-3d {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            z-index: 0; 
+            pointer-events: none;
+        }
+
+        /* --- 2D 前景层 (Layer 1) --- */
+        #canvas-2d {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            z-index: 10; /* 确保在3D之上 */
+            display: block;
+            cursor: grab;
+            pointer-events: auto;
+        }
+        #canvas-2d:active { cursor: grabbing; }
+
+        /* --- Loading --- */
+        #loading {
+            position: absolute; top: 50%; left: 50%; 
+            transform: translate(-50%, -50%); 
+            color: #d4a064; font-family: sans-serif; 
+            font-size: 12px; pointer-events: none;
+            letter-spacing: 6px;
+            animation: fade 2s infinite;
+            z-index: 20;
+        }
+        @keyframes fade { 0%,100% { opacity: 0.3; } 50% { opacity: 0.8; } }
+
+        /* --- 登录 & 按钮 --- */
+        #login-overlay {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0, 0, 0, 0.6); 
+            backdrop-filter: blur(8px);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 100;
+            transition: opacity 0.8s ease-out;
+        }
+
+        .input-card {
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(10px);
+            padding: 2rem;
+            border-radius: 4px;
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            text-align: center;
+            width: 80%;
+            max-width: 300px;
+        }
+
+        .input-card h2 {
+            color: #f0f0f0;
+            margin-bottom: 1.5rem;
+            font-weight: 600;
+            letter-spacing: 3px;
+            font-family: "Songti SC", "SimSun", serif;
+        }
+
+        input {
+            width: 100%; padding: 12px; margin-bottom: 1rem; border: none; border-radius: 2px;
+            background: rgba(240, 240, 240, 0.95); font-size: 18px; text-align: center; outline: none;
+            box-sizing: border-box; color: #333; font-family: "Songti SC", "SimSun", serif;
+        }
+
+        button {
+            width: 100%; padding: 12px; border: none; border-radius: 2px;
+            background: #cd5c5c; color: white; font-size: 18px; cursor: pointer;
+            transition: transform 0.1s, background 0.3s; font-family: "Songti SC", "SimSun", serif;
+            letter-spacing: 2px;
+        }
+        button:active { transform: scale(0.98); background: #e96b6b; }
+
+        .error-msg {
+            color: #ff6b81; font-size: 14px; height: 20px; margin-top: 10px; opacity: 0; transition: opacity 0.3s;
+        }
+
+        #speed-btn {
+            position: absolute; bottom: 30px; right: 30px; 
+            width: auto; padding: 8px 16px;
+            background: rgba(255, 255, 255, 0.15); backdrop-filter: blur(5px);
+            border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 20px;
+            color: rgba(255, 255, 255, 0.8); font-size: 12px; z-index: 50; cursor: pointer;
+            transition: all 0.3s; font-family: -apple-system, sans-serif; letter-spacing: 1px;
+        }
+        #speed-btn:hover { background: rgba(255, 255, 255, 0.25); transform: scale(1.05); }
+
+        .hidden { opacity: 0; pointer-events: none; }
+    </style>
+    
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://esm.sh/three@0.160.0",
+                "three/addons/": "https://esm.sh/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="loading">CALIBRATING EXPOSURE...</div>
+
+    <div id="login-overlay">
+        <div class="input-card">
+            <h2>请输入暗号</h2>
+            <input type="text" id="user-name" maxlength="8" placeholder="你的名字">
+            <input type="text" id="password" maxlength="6" placeholder="例如: 520" inputmode="numeric">
+            <button id="submit-btn">开启祝福</button>
+            <div id="error-msg" class="error-msg">暗号不对，再想想？</div>
+        </div>
+    </div>
+
+    <button id="speed-btn" class="hidden">SPEED: 1x</button>
+
+    <canvas id="canvas-2d"></canvas>
+
+    <!-- ============================================
+         LAYER 1: 3D Background (Three.js)
+         ============================================ -->
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+        window.globalTimeScale = 1.0; 
+
+        // --- 场景设置 ---
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x000000, 0.0001); 
+
+        const camera = new THREE.PerspectiveCamera(35, window.innerWidth / window.innerHeight, 1, 10000); 
+        camera.position.set(50, 5, 80); 
+
+        const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, logarithmicDepthBuffer: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 0.8; 
+        renderer.shadowMap.enabled = true; 
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap; 
+        
+        renderer.domElement.id = 'canvas-3d';
+        document.body.appendChild(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.autoRotate = true;
+        controls.autoRotateSpeed = 0.05; 
+        controls.enableZoom = false; 
+        controls.enablePan = false;
+        controls.minDistance = 30;
+        controls.maxDistance = 800;
+        controls.target.set(-10, 0, 0);
+
+        // --- 纹理生成 ---
+        function createTurbulentTexture() {
+            const width = 1024; const height = 512; 
+            const canvas = document.createElement('canvas');
+            canvas.width = width; canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            
+            ctx.fillStyle = '#Ccbfa3'; ctx.fillRect(0, 0, width, height);
+            
+            const bands = [
+                { y: 0, h: 0.05, color: '#3a5f78', noise: 0.1 },   
+                { y: 0.05, h: 0.10, color: '#a3936e', noise: 0.2 }, 
+                { y: 0.15, h: 0.10, color: '#bfad83', noise: 0.3 }, 
+                { y: 0.25, h: 0.15, color: '#d6c698', noise: 0.1 }, 
+                { y: 0.40, h: 0.08, color: '#a69472', noise: 0.2 }, 
+                { y: 0.48, h: 0.04, color: '#f2ebd4', noise: 0.0 }, 
+                { y: 0.52, h: 0.08, color: '#e6dcc5', noise: 0.1 }, 
+                { y: 0.60, h: 0.15, color: '#b09f7a', noise: 0.2 }, 
+                { y: 0.75, h: 0.15, color: '#8c8066', noise: 0.3 }, 
+                { y: 0.90, h: 0.10, color: '#4a473e', noise: 0.1 }  
+            ];
+
+            bands.forEach(band => {
+                const y = band.y * height; const h = band.h * height;
+                ctx.fillStyle = band.color; ctx.fillRect(0, y, width, h);
+                ctx.fillStyle = 'rgba(0,0,0,0.05)';
+                for(let i=0; i<30; i++) {
+                    const ly = y + Math.random() * h;
+                    ctx.fillRect(Math.random() * width, ly, Math.random() * width, 1 + Math.random()*2);
+                }
+            });
+            return new THREE.CanvasTexture(canvas);
+        }
+        const saturnTexture = createTurbulentTexture();
+
+        // --- 太阳 (光源) ---
+        const sunDist = 800; 
+        const sunPos = new THREE.Vector3(sunDist * 0.5, sunDist * 0.1, -sunDist); 
+        
+        const sunMat = new THREE.ShaderMaterial({
+            uniforms: {},
+            vertexShader: `varying vec3 vNormal; void main() { vNormal = normalize(normalMatrix * normal); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+            fragmentShader: `varying vec3 vNormal; void main() { vec3 coreColor = vec3(100.0, 95.0, 80.0); float intensity = pow(0.5 + 0.5 * dot(vNormal, vec3(0,0,1)), 0.5); gl_FragColor = vec4(coreColor * intensity, 1.0); }`
+        });
+        
+        const sun = new THREE.Mesh(new THREE.SphereGeometry(30, 32, 32), sunMat);
+        sun.position.copy(sunPos);
+        scene.add(sun);
+
+        const dirLight = new THREE.DirectionalLight(0xfffaed, 2.5); 
+        dirLight.position.copy(sunPos);
+        dirLight.castShadow = true;
+        scene.add(dirLight);
+        scene.add(new THREE.AmbientLight(0x050510, 0.2));
+
+        // ============================================
+        // 系统容器 (Position)
+        // ============================================
+        const saturnSystem = new THREE.Group();
+        saturnSystem.position.set(-15, -5, 0); 
+        scene.add(saturnSystem);
+
+        // 倾角容器 (Axial Tilt Group)
+        const saturnTiltGroup = new THREE.Group();
+        saturnTiltGroup.rotation.z = 0.466; // 26.7度倾角
+        saturnSystem.add(saturnTiltGroup);
+
+        // 土星本体 (Body)
+        const planetGeo = new THREE.SphereGeometry(20, 64, 64);
+        planetGeo.scale(1, 0.9, 1); 
+        const planetMat = new THREE.MeshStandardMaterial({
+            map: saturnTexture, roughness: 1.0, metalness: 0.0
+        });
+        planetMat.onBeforeCompile = (shader) => {
+            shader.uniforms.uSunDir = { value: new THREE.Vector3().copy(sunPos).normalize() };
+            shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\n varying vec3 vViewPositionFull;').replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n vViewPositionFull = - mvPosition.xyz;');
+            shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\n uniform vec3 uSunDir;\n varying vec3 vViewPositionFull;');
+            shader.fragmentShader = shader.fragmentShader.replace('#include <dithering_fragment>', `
+                #include <dithering_fragment>
+                vec3 viewDir = normalize(vViewPositionFull);
+                vec3 geoNormal = normalize(vNormal); 
+                float fresnel = pow(1.0 - max(0.0, dot(viewDir, geoNormal)), 3.0);
+                vec3 atmosColor = vec3(0.1, 0.3, 0.6); 
+                gl_FragColor.rgb += atmosColor * fresnel * 0.3;
+                float luminance = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
+                if (luminance < 0.1) { gl_FragColor.rgb += vec3(0.05, 0.03, 0.01) * (1.0 - luminance * 10.0); }
+            `);
+        };
+        const planet = new THREE.Mesh(planetGeo, planetMat);
+        planet.castShadow = true;
+        planet.receiveShadow = true; 
+        saturnTiltGroup.add(planet);
+
+        // 粒子光环 (Rings)
+        const particleCount = 25000; 
+        const ringsGeo = new THREE.BufferGeometry();
+        const pos = new Float32Array(particleCount * 3);
+        const col = new Float32Array(particleCount * 3);
+        const sizes = new Float32Array(particleCount);
+        const offsets = new Float32Array(particleCount);
+        const colIce = new THREE.Color(0xe0ded8); 
+        const colDust = new THREE.Color(0x8a7b6c);
+        
+        for(let i=0; i<particleCount; i++) {
+            const inner = 26, outer = 68;
+            const r = inner + Math.random() * (outer - inner);
+            const theta = Math.random() * Math.PI * 2;
+            
+            // XZ平面生成：y = 0 
+            pos[i*3] = Math.cos(theta) * r;     // x
+            pos[i*3+1] = (Math.random()-0.5) * ((r - inner) * 0.015); // y (厚度)
+            pos[i*3+2] = Math.sin(theta) * r;     // z
+            
+            let c = (r < 42 && Math.random() > 0.3) ? colIce : colDust;
+            col[i*3] = c.r; col[i*3+1] = c.g; col[i*3+2] = c.b;
+            sizes[i] = Math.random();
+            offsets[i] = Math.random() * 100;
+        }
+
+        ringsGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        ringsGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+        ringsGeo.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+        ringsGeo.setAttribute('offset', new THREE.BufferAttribute(offsets, 1));
+
+        // 粒子光环材质（修复：支持 logarithmicDepthBuffer + 更合理透明深度策略）
+        const ringShaderMat = new THREE.ShaderMaterial({
+            uniforms: {
+                uTime: { value: 0 },
+                uSunDir: { value: new THREE.Vector3(0, 0, 0) },
+                uPlanetPos: { value: new THREE.Vector3(0, 0, 0) },
+                uPlanetRadius: { value: 20.0 }
+            },
+            vertexShader: `
+                #include <common>
+                #include <logdepthbuf_pars_vertex>
+
+                uniform float uTime;
+                uniform vec3 uSunDir;
+                uniform vec3 uPlanetPos;
+                uniform float uPlanetRadius;
+
+                attribute float size;
+                attribute float offset;
+                attribute vec3 color;
+
+                varying vec3 vColor;
+                varying float vShadow;
+
+                void main() {
+                    vColor = color;
+
+                    float angle = -uTime * 0.02 + offset * 0.0001;
+                    float c = cos(angle);
+                    float s = sin(angle);
+
+                    // 粒子绕 Y 轴旋转（环的自转）
+                    vec3 rotatedPos = vec3(
+                        position.x * c - position.z * s,
+                        position.y,
+                        position.x * s + position.z * c
+                    );
+
+                    vec4 mvPosition = modelViewMatrix * vec4(rotatedPos, 1.0);
+
+                    // 阴影与遮挡（根据太阳方向，判断是否落在土星投影里）
+                    vec3 worldPos = (modelMatrix * vec4(rotatedPos, 1.0)).xyz;
+                    vec3 vFromCenter = worldPos - uPlanetPos;
+
+                    float projection = dot(vFromCenter, uSunDir);
+                    vShadow = 1.0;
+
+                    if (projection < 0.0) {
+                        vec3 vPerp = vFromCenter - uSunDir * projection;
+                        float distToAxisSq = dot(vPerp, vPerp);
+                        if (distToAxisSq < uPlanetRadius * uPlanetRadius * 0.95) {
+                            vShadow = 0.1;
+                        }
+                    }
+
+                    // 点精灵尺寸衰减
+                    gl_PointSize = size * (250.0 / length(mvPosition.xyz));
+                    gl_Position = projectionMatrix * mvPosition;
+
+                    // ✅ 关键：让自定义 ShaderMaterial 也走 log depth 路径
+                    #include <logdepthbuf_vertex>
+                }
+            `,
+            fragmentShader: `
+                #include <common>
+                #include <logdepthbuf_pars_fragment>
+
+                varying vec3 vColor;
+                varying float vShadow;
+
+                void main() {
+                    // ✅ 关键：配合 log depth
+                    #include <logdepthbuf_fragment>
+
+                    vec2 uv = gl_PointCoord.xy - 0.5;
+                    float dist = length(uv);
+
+                    // 圆形粒子外直接丢弃
+                    if (dist > 0.5) discard;
+
+                    // 边缘软化
+                    float alpha = 1.0 - smoothstep(0.4, 0.5, dist);
+
+                    // alpha 太低直接丢弃（避免写出“虚深度”/减小噪点）
+                    if (alpha < 0.5) discard;
+
+                    // 输出（这里 alpha 你可以保留 1.0 或用 alpha）
+                    // 用 1.0 更“硬”，用 alpha 更柔和；深度由 discard 控制
+                    gl_FragColor = vec4(vColor * vShadow, 1.0);
+                }
+            `,
+            transparent: true,
+            depthTest: true,
+
+            // ✅ 推荐：透明点精灵通常不要写深度，避免点云内部自遮挡错误
+            depthWrite: false,
+
+            blending: THREE.NormalBlending
+        });
+
+        const ringSystem = new THREE.Points(ringsGeo, ringShaderMat);
+        saturnTiltGroup.add(ringSystem);
+
+        // --- 6. 背景星空 ---
+        const starGeo = new THREE.BufferGeometry();
+        const starPos = [];
+        const starSizes = [];
+        for(let i=0; i<800; i++) {
+            const r = 800 + Math.random() * 1000; 
+            const theta = Math.random() * Math.PI * 2;
+            const phi = Math.acos(2 * Math.random() - 1);
+            starPos.push(r * Math.sin(phi) * Math.cos(theta), r * Math.sin(phi) * Math.sin(theta), r * Math.cos(phi));
+            starSizes.push(Math.random() * 2.0 + 0.5);
+        }
+        starGeo.setAttribute('position', new THREE.Float32BufferAttribute(starPos, 3));
+        starGeo.setAttribute('size', new THREE.Float32BufferAttribute(starSizes, 1));
+        const starMat = new THREE.PointsMaterial({color: 0xffffff, size: 2, transparent: true, opacity: 0.8, sizeAttenuation: true});
+        const stars = new THREE.Points(starGeo, starMat);
+        scene.add(stars);
+
+        // --- 后期处理 ---
+        const composer = new EffectComposer(renderer);
+        composer.addPass(new RenderPass(scene, camera));
+        const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+        bloom.threshold = 1.0; bloom.strength = 1.2; bloom.radius = 0.4;
+        composer.addPass(bloom);
+
+        // --- 动画循环 ---
+        const clock = new THREE.Clock();
+        function animate() {
+            requestAnimationFrame(animate);
+            const timeScale = window.globalTimeScale || 1.0;
+            const dt = clock.getDelta() * timeScale;
+            
+            if (!window.accumulatedTime) window.accumulatedTime = 0;
+            window.accumulatedTime += dt;
+
+            ringShaderMat.uniforms.uTime.value = window.accumulatedTime;
+            
+            planet.updateMatrixWorld();
+            const planetWorldPos = new THREE.Vector3().setFromMatrixPosition(planet.matrixWorld);
+            const sunDir = new THREE.Vector3().subVectors(sunPos, planetWorldPos).normalize();
+            ringShaderMat.uniforms.uSunDir.value.copy(sunDir);
+            ringShaderMat.uniforms.uPlanetPos.value.copy(planetWorldPos);
+            
+            // 自转：只旋转球体 (环是粒子Shader自转)，轴心是局部Y轴
+            planet.rotation.y += 0.02 * dt; 
+            
+            const angle = window.accumulatedTime * 0.01;
+            camera.position.x = 50 * Math.cos(angle) + 10 * Math.sin(angle*0.5);
+            camera.position.z = 80 * Math.sin(angle) + 10 * Math.cos(angle*0.5);
+            camera.lookAt(-10, 0, 0);
+
+            composer.render();
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        document.getElementById('loading').style.display = 'none';
+        animate();
+    </script>
+
+    <!-- ============================================
+         LAYER 2: 2D Sticky Notes & Interaction
+         ============================================ -->
+    <script>
+        const canvas2d = document.getElementById('canvas-2d');
+        const ctx = canvas2d.getContext('2d');
+        
+        // 配置区域
+        const CONFIG = {
+            passwords: {
+                "2026": "自己" 
+            },
+            wishes: [
+                "凛冬散尽，星河长明", "且将新火试新茶，诗酒趁年华", "愿去年所有的遗憾，都是今年惊喜的铺垫",
+                "烟火向星辰，所愿皆成真", "2026，开心就好", "前路浩浩荡荡，万事尽可期待",
+                "凡是过往，皆为序章", "岁岁年年，共占春风", "日有小暖，岁有小安", "心纳吉，万事兴",
+                "愿生活温暖顺遂，其他别无他求", "愿新的一年，仍有阳光满路", "多喜乐，长安宁",
+                "沉淀过往，迎来新光", "眼中有光，心中有爱", "万事顺遂，毫无蹉跎", "岁岁常欢愉，万事皆胜意",
+                "平安喜乐，得偿所愿", "所求皆如愿，所行化坦途", "岁末将至，敬颂冬绥", "2026，万事胜意，未来可期",
+                "愿日子清透，世事皆温柔", "且喜且乐，且以永日", "吉吉利利，百事都如意", "春秋丰收，山河无恙",
+                "愿岁并谢，与长友兮", "辞暮尔尔，烟火年年", "愿新年，胜旧年", "不乱于心，不困于情",
+                "既往不恋，纵情向前", "Page 1 of 365", "New Year, New Me", "Cheers to 2026!",
+                "The best is yet to come", "Keep shining in 2026", "Manifesting magic", "Good vibes only",
+                "Sparkle your way", "Here’s to the future", "Dream big, sparkle more", "Out with the old, in with the new",
+                "Choose joy", "Let the adventure begin", "Make it happen", "Less bitter, more glitter",
+                "Trust the magic", "Stay wild, moon child", "Fresh start", "Current mood: 2026 ready",
+                "Collect moments, not things", "Live, Love, Laugh", "Follow your bliss", "Be the change",
+                "Don't look back", "Writing a new chapter", "Stay hopeful", "Simply happy", "Time to bloom",
+                "Hello, 2026", "Wishing you peace and love", "May 2026 be your best year yet", "Counting my blessings",
+                "May your days be painted in gold", "365 days of success", "Let’s make 2026 unforgettable",
+                "Sending you light and love", "Dreams turn into reality", "A fresh start", "Health, wealth, and happiness",
+                "Warmth of love", "Full of pleasant surprises", "Joy in the simple things", "Keep your face to the sunshine",
+                "Believe in yourself", "You are capable of amazing things", "Every end is a new beginning",
+                "Strength for every challenge", "May your heart be light", "Happy New Year to you",
+                "拒绝焦虑，只想暴富", "正在安装2026... 进度 0%", "晦气退散，全员恶人退散", "脱贫脱单不脱发",
+                "改革春风吹满地", "烦恼像头发一样越来越少", "把2025的不开心撕了", "想变有钱，变好看",
+                "即使年年不见，也要岁岁平安", "祝你：脑子有，钱也有", "做个俗人，贪财好色，一身正气",
+                "持续性努力向上！", "愿你贪吃不胖，懒惰不丑", "2026请对我好一点", "唯有美食与爱不可辜负",
+                "重要的你是还在", "做个情绪稳定的小富婆", "雪花变爆米花，有人赚钱给我花", "把鸡毛蒜皮换成风和日丽"
+            ],
+            colors: ['#ff7675', '#fab1a0', '#55efc4', '#74b9ff', '#a29bfe', '#ff7675', '#ffeaa7', '#dfe6e9'],
+            sampleStep: 10,        
+            overlapRatio: 1.4,     
+            flyDuration: 5000,     
+            spawnInterval: 900,    
+            startScale: 26.0       
+        };
+
+        let width, height;
+        let particles = [];
+        let fireworks = [];
+        let lastFrameTime = 0; 
+        let virtualTime = 0;   
+        // timeScale managed by window.globalTimeScale
+        let phase = 'waiting'; 
+        let totalParticles = 0;
+        let paperPattern = null; 
+        let camera2d = { x: 0, y: 0, scale: 1, minScale: 0.5, maxScale: 3.5 };
+
+        function createPaperPattern() {
+            const pCanvas = document.createElement('canvas');
+            pCanvas.width = 100; pCanvas.height = 100;
+            const pCtx = pCanvas.getContext('2d');
+            pCtx.fillStyle = "#ffffff"; pCtx.fillRect(0,0,100,100);
+            for(let i=0; i<400; i++) {
+                pCtx.fillStyle = `rgba(0,0,0,${Math.random() * 0.05})`;
+                pCtx.beginPath(); pCtx.arc(Math.random()*100, Math.random()*100, Math.random()*1.5, 0, Math.PI*2); pCtx.fill();
+            }
+            return ctx.createPattern(pCanvas, 'repeat');
+        }
+
+        function resize2d() {
+            width = window.innerWidth; height = window.innerHeight;
+            canvas2d.width = width; canvas2d.height = height;
+            camera2d.x = width / 2; camera2d.y = height / 2;
+            paperPattern = createPaperPattern();
+        }
+        window.addEventListener('resize', resize2d);
+        resize2d();
+
+        // --- 倍速控制 ---
+        const speedBtn = document.getElementById('speed-btn');
+        speedBtn.addEventListener('click', () => {
+            let ts = window.globalTimeScale;
+            if (ts === 1.0) ts = 2.0;
+            else if (ts === 2.0) ts = 3.0;
+            else if (ts === 3.0) ts = 8.0;
+            else ts = 1.0;
+            window.globalTimeScale = ts;
+            speedBtn.innerText = `SPEED: ${ts}x`;
+        });
+
+        // --- 登录逻辑 ---
+        const submitBtn = document.getElementById('submit-btn');
+        const nameInput = document.getElementById('user-name');
+        const passInput = document.getElementById('password');
+        const errorMsg = document.getElementById('error-msg');
+        const loginOverlay = document.getElementById('login-overlay');
+
+        function handleLogin() {
+            const val = passInput.value.trim();
+            if (CONFIG.passwords[val]) {
+                const inputName = nameInput.value.trim();
+                errorMsg.style.opacity = '0'; passInput.blur();
+                nameInput.blur();
+                startJourney(inputName || CONFIG.passwords[val]);
+            } else {
+                errorMsg.style.opacity = '1'; passInput.value = ''; passInput.focus();
+            }
+        }
+        submitBtn.addEventListener('click', handleLogin);
+        nameInput.addEventListener('keypress', (e) => { if (e.key === 'Enter') handleLogin(); });
+        passInput.addEventListener('keypress', (e) => { if (e.key === 'Enter') handleLogin(); });
+
+        function startJourney(name) {
+            loginOverlay.classList.add('hidden');
+            setTimeout(() => { loginOverlay.style.display = 'none'; }, 800);
+            speedBtn.classList.remove('hidden');
+            initParticles(name);
+            lastFrameTime = Date.now();
+            virtualTime = 0;
+            phase = 'assembling';
+            loop();
+        }
+
+        // --- 触摸处理 (2D Only) ---
+        let isDragging = false;
+        let lastTouchDist = 0;
+        let lastPointerPos = { x: 0, y: 0 };
+        function getDistance(t1, t2) {
+            const dx = t1.clientX - t2.clientX; const dy = t1.clientY - t2.clientY;
+            return Math.sqrt(dx * dx + dy * dy);
+        }
+        canvas2d.addEventListener('touchstart', (e) => {
+            if (e.touches.length === 1) {
+                isDragging = true; lastPointerPos = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+            } else if (e.touches.length === 2) {
+                lastTouchDist = getDistance(e.touches[0], e.touches[1]);
+            }
+        }, { passive: false });
+        canvas2d.addEventListener('touchmove', (e) => {
+            if (phase === 'waiting') return;
+            if (e.touches.length === 1 && isDragging) {
+                e.preventDefault(); 
+                const dx = e.touches[0].clientX - lastPointerPos.x; const dy = e.touches[0].clientY - lastPointerPos.y;
+                camera2d.x += dx; camera2d.y += dy; lastPointerPos = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+            } else if (e.touches.length === 2) {
+                e.preventDefault();
+                const currentDist = getDistance(e.touches[0], e.touches[1]);
+                const scaleFactor = currentDist / lastTouchDist;
+                camera2d.scale = Math.max(camera2d.minScale, Math.min(camera2d.maxScale, camera2d.scale * scaleFactor));
+                lastTouchDist = currentDist;
+            }
+        }, { passive: false });
+        canvas2d.addEventListener('touchend', (e) => { isDragging = false; lastTouchDist = 0; }, { passive: false });
+
+        function initParticles(text) {
+            const tmpCanvas = document.createElement('canvas');
+            const tmpCtx = tmpCanvas.getContext('2d');
+            tmpCanvas.width = width; tmpCanvas.height = height;
+            
+            const fontSize = Math.min((width * 0.85) / text.length, 280);
+            tmpCtx.font = `bold ${fontSize}px "Songti SC", "SimSun", serif`; 
+            tmpCtx.fillStyle = '#fff'; 
+            tmpCtx.textAlign = 'center'; 
+            tmpCtx.textBaseline = 'middle';
+            
+            // 视觉加粗采样 (0.04)
+            tmpCtx.lineWidth = fontSize * 0.04; 
+            tmpCtx.strokeStyle = '#fff';
+            tmpCtx.strokeText(text, width / 2, height / 2); 
+            tmpCtx.fillText(text, width / 2, height / 2);   
+            
+            const imgData = tmpCtx.getImageData(0, 0, width, height).data;
+            particles = [];
+            let pIndex = 0;
+            for (let y = 0; y < height; y += CONFIG.sampleStep) {
+                for (let x = 0; x < width; x += CONFIG.sampleStep) {
+                    if (imgData[(y * width + x) * 4 + 3] > 128) {
+                        const side = Math.floor(Math.random() * 4);
+                        let sx, sy;
+                        switch(side) {
+                            case 0: sx = Math.random() * width; sy = -200; break; 
+                            case 1: sx = width + 200; sy = Math.random() * height; break; 
+                            case 2: sx = Math.random() * width; sy = height + 200; break; 
+                            case 3: sx = -200; sy = Math.random() * height; break; 
+                        }
+                        particles.push({
+                            sx: sx, sy: sy, tx: x, ty: y,
+                            delay: pIndex * CONFIG.spawnInterval, duration: CONFIG.flyDuration,
+                            color: CONFIG.colors[Math.floor(Math.random() * CONFIG.colors.length)],
+                            text: CONFIG.wishes[Math.floor(Math.random() * CONFIG.wishes.length)],
+                            angle: (Math.random() - 0.5) * 0.8, targetAngle: (Math.random() - 0.5) * 0.15,
+                            swayOffset: Math.random() * 100, swaySpeed: 0.0015 + Math.random() * 0.001,
+                            baseSize: CONFIG.sampleStep * CONFIG.overlapRatio
+                        });
+                        pIndex++;
+                    }
+                }
+            }
+            particles.sort(() => Math.random() - 0.5);
+            particles.forEach((p, i) => { p.delay = i * CONFIG.spawnInterval; });
+            totalParticles = particles.length;
+            camera2d.x = width / 2; camera2d.y = height / 2;
+        }
+
+        function easeOutCubic(x) { return 1 - Math.pow(1 - x, 3); }
+
+        function loop() {
+            const now = Date.now();
+            const dt = now - lastFrameTime; lastFrameTime = now;
+            const ts = window.globalTimeScale || 1.0;
+            virtualTime += dt * ts;
+
+            ctx.clearRect(0, 0, width, height);
+
+            ctx.save();
+            ctx.translate(camera2d.x, camera2d.y);
+            ctx.scale(camera2d.scale, camera2d.scale);
+            ctx.translate(-width / 2, -height / 2);
+
+            particles.forEach(p => {
+                const pTime = virtualTime - p.delay;
+                if (pTime < 0) return;
+                let progress = pTime / p.duration;
+                if (progress > 1) progress = 1;
+                const ease = easeOutCubic(progress);
+                const x = p.sx + (p.tx - p.sx) * ease;
+                const y = p.sy + (p.ty - p.sy) * ease;
+                const currentScale = CONFIG.startScale - (CONFIG.startScale - 1) * ease;
+                const size = p.baseSize * currentScale;
+                let sway = 0;
+                if (progress > 0.8) { sway = Math.sin(virtualTime * p.swaySpeed + p.swayOffset) * 0.06; }
+                const angle = p.angle + (p.targetAngle - p.angle) * ease + sway;
+
+                ctx.save();
+                ctx.translate(x, y);
+                ctx.rotate(angle);
+                
+                ctx.shadowColor = "rgba(0,0,0,0.8)"; 
+                ctx.shadowBlur = (8 * currentScale) + 2;
+                ctx.shadowOffsetX = (3 * currentScale) + 1;
+                ctx.shadowOffsetY = (3 * currentScale) + 1;
+                ctx.fillStyle = p.color;
+                ctx.fillRect(-size/2, -size/2, size, size);
+
+                if (paperPattern) {
+                    ctx.shadowColor = "transparent"; 
+                    ctx.fillStyle = paperPattern; ctx.globalCompositeOperation = "multiply"; 
+                    ctx.fillRect(-size/2, -size/2, size, size); ctx.globalCompositeOperation = "source-over"; 
+                }
+                const gradient = ctx.createLinearGradient(-size/2, -size/2, size/2, size/2);
+                gradient.addColorStop(0, "rgba(255,255,255,0.15)"); 
+                gradient.addColorStop(0.5, "rgba(0,0,0,0)");
+                gradient.addColorStop(1, "rgba(0,0,0,0.1)");
+                ctx.fillStyle = gradient;
+                ctx.fillRect(-size/2, -size/2, size, size);
+
+                // 文字排版
+                const visualSize = size * camera2d.scale; 
+                if (visualSize > 12) {
+                    ctx.shadowColor = "transparent";
+                    ctx.fillStyle = "rgba(40, 40, 40, 0.9)"; 
+                    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+                    const text = p.text; const len = text.length;
+                    let lines = [];
+                    if (/[a-zA-Z ]{5,}/.test(text)) {
+                        const words = text.split(' '); let currentLine = words[0];
+                        for (let i = 1; i < words.length; i++) {
+                            if (currentLine.length + 1 + words[i].length < 12) currentLine += " " + words[i];
+                            else { lines.push(currentLine); currentLine = words[i]; }
+                        }
+                        lines.push(currentLine);
+                    } else {
+                        let maxPerLine = 4;
+                        if (len > 9) maxPerLine = 5; else if (len > 4) maxPerLine = Math.ceil(len / 2);
+                        for (let i = 0; i < len; i += maxPerLine) lines.push(text.substring(i, i + maxPerLine));
+                    }
+                    let fontSize = size * 0.9 / (lines.length + 0.5);
+                    if (fontSize > size * 0.45) fontSize = size * 0.45;
+                    ctx.font = `bold ${fontSize}px "Songti SC", "SimSun", serif`;
+                    let maxLineWidth = 0;
+                    for (let line of lines) { const w = ctx.measureText(line).width; if (w > maxLineWidth) maxLineWidth = w; }
+                    const maxAllowedWidth = size * 0.9; 
+                    if (maxLineWidth > maxAllowedWidth) { fontSize = fontSize * (maxAllowedWidth / maxLineWidth); ctx.font = `bold ${fontSize}px "Songti SC", "SimSun", serif`; }
+                    const lineHeight = fontSize * 1.2;
+                    const totalTextHeight = lineHeight * lines.length;
+                    const startY = -totalTextHeight / 2 + lineHeight / 2; 
+                    for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], 0, startY + i * lineHeight - (lineHeight * 0.1));
+                }
+                ctx.restore();
+            });
+            ctx.restore();
+
+            const lastParticleFinishTime = particles[totalParticles - 1]?.delay + CONFIG.flyDuration;
+            if (phase === 'assembling' && virtualTime > lastParticleFinishTime + 1000) {
+                phase = 'celebrating';
+                setInterval(createFirework, 1500);
+            }
+            if (phase === 'celebrating') { updateFireworks(); drawYear(); }
+            requestAnimationFrame(loop);
+        }
+
+        // 烟花逻辑
+        function createFirework() {
+            const x = Math.random() * width * 0.8 + width * 0.1;
+            const targetY = Math.random() * (height * 0.4) + height * 0.1; 
+            fireworks.push({
+                x: x, y: height, prevX: x, prevY: height,
+                tx: x, ty: targetY,
+                vx: (Math.random() - 0.5) * 4, vy: -Math.random() * 4 - 12,   
+                color: CONFIG.colors[Math.floor(Math.random() * CONFIG.colors.length)],
+                particles: [], exploded: false
+            });
+        }
+
+        function updateFireworks() {
+            ctx.globalCompositeOperation = 'lighter';
+            for (let i = fireworks.length - 1; i >= 0; i--) {
+                let fw = fireworks[i];
+                if (!fw.exploded) {
+                    fw.prevX = fw.x; fw.prevY = fw.y;
+                    fw.y += fw.vy; fw.x += fw.vx; fw.vy += 0.15; 
+                    ctx.beginPath(); ctx.moveTo(fw.prevX, fw.prevY); ctx.lineTo(fw.x, fw.y);
+                    ctx.lineWidth = 3; ctx.strokeStyle = fw.color; ctx.stroke();
+                    if (fw.vy >= 0 || fw.y <= fw.ty) {
+                        fw.exploded = true;
+                        for (let j = 0; j < 80; j++) {
+                            const a = Math.random() * Math.PI * 2; const s = Math.random() * 8 + 2; 
+                            fw.particles.push({
+                                x: fw.x, y: fw.y, prevX: fw.x, prevY: fw.y,
+                                vx: Math.cos(a) * s, vy: Math.sin(a) * s,
+                                alpha: 1, color: fw.color, decay: Math.random() * 0.02 + 0.015,
+                                friction: 0.95, size: Math.random() * 2 + 1
+                            });
+                        }
+                    }
+                } else {
+                    for (let j = fw.particles.length - 1; j >= 0; j--) {
+                        let p = fw.particles[j];
+                        p.prevX = p.x; p.prevY = p.y;
+                        p.x += p.vx; p.y += p.vy; p.vy += 0.15; 
+                        p.vx *= p.friction; p.vy *= p.friction;
+                        p.alpha -= p.decay;
+                        if (p.alpha <= 0) { fw.particles.splice(j, 1); continue; }
+                        ctx.save(); ctx.globalAlpha = p.alpha;
+                        ctx.beginPath(); ctx.moveTo(p.prevX, p.prevY); ctx.lineTo(p.x, p.y);
+                        ctx.lineWidth = p.size; ctx.strokeStyle = p.color; ctx.lineCap = "round"; ctx.stroke();
+                        ctx.restore();
+                    }
+                    if (fw.particles.length === 0) fireworks.splice(i, 1);
+                }
+            }
+            ctx.globalCompositeOperation = 'source-over';
+        }
+
+        function drawYear() {
+            ctx.save();
+            ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
+            ctx.shadowColor = "#ff7675";
+            ctx.shadowBlur = 20;
+            ctx.font = "bold 40px 'Songti SC', 'SimSun', serif";
+            ctx.textAlign = "center";
+            ctx.fillText("✨ 2026 Happy New Year ✨", width / 2, height - 80);
+            ctx.restore();
+        }
+    </script>
+</body>
+</html>
